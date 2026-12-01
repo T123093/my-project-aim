@@ -43,8 +43,8 @@ def compare_traffic_results(tls_path="research_metrics_AIM_ALL_GREEN.xlsx", aim_
 
     # グラフの描画
     plt.figure(figsize=(10, 6))
-    plt.plot(df_tls["sim_time"], df_tls["mean_speed_m_s"], label="全青AIM", color="red", alpha=0.7)
-    plt.plot(df_aim["sim_time"], df_aim["mean_speed_m_s"], label="提案AIM", color="blue", alpha=0.7)
+    plt.plot(df_tls["sim_time"], df_tls["mean_waiting_time_sec"], label="全青AIM", color="red", alpha=0.7)
+    plt.plot(df_aim["sim_time"], df_aim["mean_waiting_time_sec"], label="提案AIM", color="blue", alpha=0.7)
     
     plt.title("AIM compare", fontsize=14)
     plt.xlabel("Simulation Time (s)", fontsize=12)
