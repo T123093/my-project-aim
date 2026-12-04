@@ -31,7 +31,7 @@ def load_series(series_specs):
     """(tag, jp_label, en_label, color) のリストから存在するCSVを読み込む"""
     loaded = []
     for tag, jp_label, en_label, color in series_specs:
-        csv_path = f"reseach_metrics_{tag}.csv"
+        csv_path = f"research_metrics_{tag}.csv"
         if os.path.exists(csv_path):
             df = pd.read_csv(csv_path)
             loaded.append({

@@ -1,0 +1,5 @@
+﻿tag,label_en,label_jp,duration_sec,mean_waiting_sec,max_waiting_sec,mean_current_waiting_sec,mean_speed_m_s,total_arrived,wait_reduction_vs_base_%,speed_gain_vs_base_%,arrived_gain_vs_base_%
+TLS,TLS (Traffic Light),従来信号(TLS),7292.2,2519.6263,6427.1,,1.9317,954,-813732.78,-80.79,0.63
+AIM_ALL_GREEN,Baseline AIM (All-Green),全青AIM,3600.0,0.3096,1.802,0.0057,10.0534,948,0.0,0.0,0.0
+AIM_PROPOSED,Proposed AIM (Speed Smoothing),提案AIM(速度平滑化),3600.0,0.2848,1.604,0.005,10.0508,948,8.01,-0.03,0.0
+AIM,Baseline AIM,全青AIM,3807.7,0.2927,1.802,,10.0377,954,5.46,-0.16,0.63
