@@ -9,6 +9,10 @@ from kafka import KafkaProducer
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SUMOCFG_PATH = os.path.join(SCRIPT_DIR, "chino.sumocfg")
 
+SLOW_SPEED_KMH = 15.0
+SLOW_THRESHOLD_MS = SLOW_SPEED_KMH / 3.6  # 15 km/h = 4.1667 m/s
+DECEL_THRESHOLD_MS2 = -1.0                # 減速判定しきい値 (m/s^2)
+
 
 def create_kafka_producer(enable_kafka=True):
     if not enable_kafka:
@@ -25,19 +29,19 @@ def create_kafka_producer(enable_kafka=True):
 
 
 def apply_all_green():
-   """全信号機を青状態（'G'）に固定"""
-   tls_ids = traci.trafficlight.getIDList()
-   applied = 0
-   for tls_id in tls_ids:
+    """全信号機を青状態（'G'）に固定"""
+    tls_ids = traci.trafficlight.getIDList()
+    applied = 0
+    for tls_id in tls_ids:
         try:
             state = traci.trafficlight.getRedYellowGreenState(tls_id)
             if state:
-               traci.trafficlight.setRedYellowGreenState(tls_id, "G" * len(state))
+                traci.trafficlight.setRedYellowGreenState(tls_id, "G" * len(state))
             traci.trafficlight.setPhaseDuration(tls_id, 999999.0)
             applied += 1
         except Exception as e:
             print(f"[WARN] 信号機 {tls_id} 設定エラー: {e}")
-   return len(tls_ids), applied
+    return len(tls_ids), applied
 
 
 def build_tls_approach_edges():
@@ -56,7 +60,12 @@ def build_tls_approach_edges():
     return approach_edges
 
 
-def apply_proposed_aim_control(vehicle_ids, approach_edges, slow_threshold=2.5, approach_dist=100.0):
+def apply_proposed_aim_control(
+    vehicle_ids,
+    approach_edges,
+    slow_threshold=SLOW_THRESHOLD_MS,
+    approach_dist=100.0,
+):
     """
     提案AIM制御:
     信号交差点手前(approach_dist以内)の車両に対し、該当エッジの低速車両数に応じて
@@ -103,7 +112,15 @@ def apply_proposed_aim_control(vehicle_ids, approach_edges, slow_threshold=2.5, 
     return controlled_count
 
 
-def run_simulation(mode="tls", tag=None, use_gui=False, max_sim_time=900.0, enable_kafka=True):
+def run_simulation(
+    mode="tls",
+    tag=None,
+    use_gui=False,
+    max_sim_time=900.0,
+    enable_kafka=True,
+    slow_threshold=SLOW_THRESHOLD_MS,
+    decel_threshold=DECEL_THRESHOLD_MS2,
+):
     tag = tag or mode.upper()
     producer = create_kafka_producer(enable_kafka=enable_kafka)
     sumo_bin = "sumo-gui" if use_gui else "sumo"
@@ -118,11 +135,13 @@ def run_simulation(mode="tls", tag=None, use_gui=False, max_sim_time=900.0, enab
         print(f"[{tag}] 全青適用: {applied_tls}/{total_tls}")
     if mode == "proposed_aim":
         approach_edges = build_tls_approach_edges()
-        print(f"[{tag}] 接近制御対象エッジ数: {len(approach_edges)}")
+        print(f"[{tag}] 接近制御対象エッジ数: {len(approach_edges)} (低速しきい値: {slow_threshold:.2f} m/s)")
 
     step = 0
     metrics_history = []
     custom_waiting_times = {}
+    decel_cum_times = {}
+    prev_speeds = {}
     total_arrived = 0
     topic = f"chino-traffic-metrics-{mode}"
 
@@ -142,14 +161,23 @@ def run_simulation(mode="tls", tag=None, use_gui=False, max_sim_time=900.0, enab
 
         controlled_count = 0
         if mode == "proposed_aim" and num_vehicles > 0:
-            controlled_count = apply_proposed_aim_control(vehicle_ids, approach_edges)
+            controlled_count = apply_proposed_aim_control(
+                vehicle_ids,
+                approach_edges,
+                slow_threshold=slow_threshold,
+            )
 
         current_v_set = set(vehicle_ids)
         for finished_v in set(custom_waiting_times.keys()) - current_v_set:
-            del custom_waiting_times[finished_v]
+            custom_waiting_times.pop(finished_v, None)
+            decel_cum_times.pop(finished_v, None)
+            prev_speeds.pop(finished_v, None)
 
         speeds = []
         current_waiting = []
+        slow_vehicles_now = 0
+        decel_vehicles_now = 0
+
         for v_id in vehicle_ids:
             try:
                 speed = traci.vehicle.getSpeed(v_id)
@@ -157,21 +185,39 @@ def run_simulation(mode="tls", tag=None, use_gui=False, max_sim_time=900.0, enab
                 speeds.append(speed)
                 current_waiting.append(w_now)
 
-                if v_id not in custom_waiting_times:
-                    custom_waiting_times[v_id] = 0.0
-                if speed < 2.5:
+                custom_waiting_times.setdefault(v_id, 0.0)
+                decel_cum_times.setdefault(v_id, 0.0)
+
+                # 15 km/h (約 4.17 m/s) 未満の累積時間・台数
+                if speed < slow_threshold:
                     custom_waiting_times[v_id] += delta_t
+                    slow_vehicles_now += 1
+
+                # 直前ステップとの速度差から減速時間・台数をカウント
+                if v_id in prev_speeds and delta_t > 0:
+                    accel = (speed - prev_speeds[v_id]) / delta_t
+                    if accel < decel_threshold:
+                        decel_cum_times[v_id] += delta_t
+                        decel_vehicles_now += 1
+
+                prev_speeds[v_id] = speed
             except Exception:
                 pass
 
         if num_vehicles > 0 and speeds:
             mean_cum_waiting = sum(custom_waiting_times.get(v_id, 0.0) for v_id in vehicle_ids) / num_vehicles
+            mean_decel_cum = sum(decel_cum_times.get(v_id, 0.0) for v_id in vehicle_ids) / num_vehicles
             mean_cur_waiting = sum(current_waiting) / len(current_waiting)
             mean_speed = sum(speeds) / len(speeds)
+            slow_ratio_pct = (slow_vehicles_now / num_vehicles) * 100.0
+            decel_ratio_pct = (decel_vehicles_now / num_vehicles) * 100.0
         else:
             mean_cum_waiting = 0.0
+            mean_decel_cum = 0.0
             mean_cur_waiting = 0.0
             mean_speed = 0.0
+            slow_ratio_pct = 0.0
+            decel_ratio_pct = 0.0
 
         arrived_this_step = traci.simulation.getArrivedNumber()
         total_arrived += arrived_this_step
@@ -183,9 +229,14 @@ def run_simulation(mode="tls", tag=None, use_gui=False, max_sim_time=900.0, enab
             "sim_time": round(sim_time, 3),
             "active_vehicles": num_vehicles,
             "controlled_vehicles": controlled_count,
+            "slow_vehicles": slow_vehicles_now,
+            "slow_ratio_pct": round(slow_ratio_pct, 2),
+            "decel_vehicles": decel_vehicles_now,
+            "decel_ratio_pct": round(decel_ratio_pct, 2),
             "arrived_vehicles": arrived_this_step,
             "cumulative_arrived": total_arrived,
             "mean_waiting_time_sec": round(mean_cum_waiting, 3),
+            "mean_decel_time_sec": round(mean_decel_cum, 3),
             "mean_current_waiting_sec": round(mean_cur_waiting, 3),
             "mean_speed_m_s": round(mean_speed, 3),
         }
@@ -200,8 +251,9 @@ def run_simulation(mode="tls", tag=None, use_gui=False, max_sim_time=900.0, enab
         if step % 200 == 0:
             print(
                 f"[{tag} Step {step} | t={sim_time:.1f}s] "
-                f"在圏:{num_vehicles}台 | 制御:{controlled_count}台 | 累計到着:{total_arrived}台 | "
-                f"累積待:{mean_cum_waiting:.2f}s | 現待:{mean_cur_waiting:.2f}s | 速度:{mean_speed:.2f}m/s"
+                f"在圏:{num_vehicles}台 | 低速(<15km/h):{slow_vehicles_now}台({slow_ratio_pct:.1f}%) | "
+                f"減速:{decel_vehicles_now}台 | 累計到着:{total_arrived}台 | "
+                f"低速累積:{mean_cum_waiting:.2f}s | 減速累積:{mean_decel_cum:.2f}s | 速度:{mean_speed:.2f}m/s"
             )
 
     traci.close()
@@ -223,6 +275,8 @@ def main():
     parser.add_argument("--gui", action="store_true", help="sumo-gui を起動する")
     parser.add_argument("--max-time", type=float, default=900.0, help="最大シミュレーション秒数（0以下で全終了まで実行）")
     parser.add_argument("--no-kafka", action="store_true", help="Kafka送信を無効化する")
+    parser.add_argument("--slow-kmh", type=float, default=15.0, help="低速判定のしきい値 (km/h)")
+    parser.add_argument("--decel-threshold", type=float, default=-1.0, help="減速判定の加速度しきい値 (m/s^2)")
     args = parser.parse_args()
 
     max_time = None if args.max_time <= 0 else args.max_time
@@ -232,9 +286,10 @@ def main():
         use_gui=args.gui,
         max_sim_time=max_time,
         enable_kafka=not args.no_kafka,
+        slow_threshold=args.slow_kmh / 3.6,
+        decel_threshold=args.decel_threshold,
     )
 
 
 if __name__ == "__main__":
     main()
-            

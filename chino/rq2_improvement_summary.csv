@@ -1,0 +1,4 @@
+﻿tag,condition,condition_jp,duration_s,mean_cum_wait_s,max_cum_wait_s,mean_cur_wait_s,mean_speed_m_s,total_arrived,wait_red_vs_TLS_%,speed_gain_vs_TLS_%,arrived_gain_vs_TLS_%,wait_red_vs_IndAIM_%,speed_gain_vs_IndAIM_%,arrived_gain_vs_IndAIM_%
+TLS,TLS (Baseline),従来信号 (TLS),900.0,102.5848,352.456,15.9226,5.5097,518,0.0,0.0,0.0,-7649.27,-51.35,-21.99
+AIM_INDEPENDENT,Independent AIM,独立AIM,900.0,1.3238,2.529,0.0224,11.3245,664,98.71,105.54,28.19,0.0,0.0,0.0
+AIM_PROPOSED,Proposed AIM,提案AIM,900.0,1.2193,2.226,0.0185,11.2807,664,98.81,104.74,28.19,7.89,-0.39,0.0
